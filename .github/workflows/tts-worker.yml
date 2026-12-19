@@ -32,6 +32,7 @@ jobs:
       - name: Set up uv and Python
         uses: astral-sh/setup-uv@v4
         with:
+          enable-cache: false
           python-version: "3.11"
 
       - name: Cache uv packages
