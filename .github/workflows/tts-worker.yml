@@ -33,6 +33,7 @@ jobs:
         uses: astral-sh/setup-uv@v4
         with:
           enable-cache: true
+          cache-dependency-glob: ".github/workflows/tts-worker.yml"
           python-version: "3.11"
 
       - name: Cache multilingual model
