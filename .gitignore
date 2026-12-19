@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+.venv/
+pocket-tts-multilingual/
+*.wav
+.env

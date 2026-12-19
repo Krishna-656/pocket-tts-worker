@@ -1,0 +1,106 @@
+name: Telugu TTS Worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: "Opaque job ID (alphanumeric, -, _)"
+        required: true
+        type: string
+      voice_id:
+        description: "Opaque voice ID in vault (e.g. v1, v2)"
+        required: true
+        default: "v1"
+        type: string
+      text_enc:
+        description: "Fernet-encrypted Telugu script"
+        required: true
+        type: string
+  repository_dispatch:
+    types: [generate-tts]
+
+permissions:
+  contents: read
+
+jobs:
+  synthesize:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout worker
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+          python-version: "3.11"
+
+      - name: Cache multilingual model
+        id: model-cache
+        uses: actions/cache@v4
+        with:
+          path: ./pocket-tts-multilingual
+          key: pocket-tts-multilingual-v1
+
+      - name: Download model if not cached
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        run: |
+          uvx --from huggingface_hub hf download Thanushttk/pocket-tts-multilingual --local-dir ./pocket-tts-multilingual
+
+      - name: Install CPU dependencies
+        run: |
+          uv venv .venv
+          uv pip install --python .venv/bin/python torch --index-url https://download.pytorch.org/whl/cpu
+          uv pip install --python .venv/bin/python pocket-tts scipy cryptography numpy
+
+      - name: Fetch private voice reference
+        env:
+          VAULT_REPO: ${{ secrets.VAULT_REPO }}
+          VAULT_PAT: ${{ secrets.VAULT_PAT }}
+          VOICE_ID: ${{ inputs.voice_id || github.event.client_payload.voice_id || 'v1' }}
+        run: |
+          if [[ ! "$VOICE_ID" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+            echo "Invalid voice_id format." >&2
+            exit 1
+          fi
+          curl -fsSL \
+            -H "Authorization: Bearer ${VAULT_PAT}" \
+            -H "Accept: application/vnd.github.raw+json" \
+            "https://api.github.com/repos/${VAULT_REPO}/contents/voices/${VOICE_ID}.wav" \
+            -o /tmp/voice_ref.wav
+
+      - name: Synthesize Telugu audio
+        env:
+          JOB_ID: ${{ inputs.job_id || github.event.client_payload.job_id }}
+          TTS_TEXT_ENC: ${{ inputs.text_enc || github.event.client_payload.text_enc }}
+          TTS_SECRET_KEY: ${{ secrets.TTS_SECRET_KEY }}
+        run: |
+          if [[ ! "$JOB_ID" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+            echo "Invalid job_id format." >&2
+            exit 1
+          fi
+          .venv/bin/python generate_tts.py \
+            --voice /tmp/voice_ref.wav \
+            --output "/tmp/${JOB_ID}.wav"
+
+      - name: Upload output to private vault release
+        env:
+          GH_TOKEN: ${{ secrets.VAULT_PAT }}
+          VAULT_REPO: ${{ secrets.VAULT_REPO }}
+          JOB_ID: ${{ inputs.job_id || github.event.client_payload.job_id }}
+        run: |
+          if ! gh release view tts-outputs --repo "${VAULT_REPO}" >/dev/null 2>&1; then
+            gh release create tts-outputs --repo "${VAULT_REPO}" \
+              --title "TTS Outputs" \
+              --notes "Private temporary TTS audio outputs"
+          fi
+          gh release upload tts-outputs "/tmp/${JOB_ID}.wav" \
+            --repo "${VAULT_REPO}" \
+            --clobber
+
+      - name: Cleanup temporary files
+        if: always()
+        env:
+          JOB_ID: ${{ inputs.job_id || github.event.client_payload.job_id }}
+        run: |
+          rm -f /tmp/voice_ref.wav "/tmp/${JOB_ID}.wav"
